@@ -2,6 +2,7 @@
 
 import sqlite3
 
+from config import DB_PATH
 from database.db import transaction
 from repositories import user_repo
 from security.auth_security import (
@@ -13,7 +14,7 @@ from security.auth_security import (
 )
 
 
-def register_user(username: str, email: str, password: str, db_path: str | None = None) -> dict:
+def register_user(username: str, email: str, password: str, db_path: str = DB_PATH) -> dict:
     clean_username = username.strip()
     clean_email = email.strip().lower()
 
@@ -38,7 +39,7 @@ def register_user(username: str, email: str, password: str, db_path: str | None 
 def login_user(
     username_or_email: str,
     password: str,
-    db_path: str | None = None,
+    db_path: str = DB_PATH,
     secret: str | None = None,
 ) -> dict:
     identifier = username_or_email.strip()
@@ -76,7 +77,7 @@ def require_authenticated_user(token: str | None, secret: str | None = None) -> 
     return claims
 
 
-def reset_user_inventory_data(token: str, db_path: str | None = None, secret: str | None = None) -> None:
+def reset_user_inventory_data(token: str, db_path: str = DB_PATH, secret: str | None = None) -> None:
     claims = require_authenticated_user(token, secret=secret)
     user_id = int(claims["user_id"])
     with transaction(db_path) as conn:
@@ -88,7 +89,7 @@ def reset_user_inventory_data(token: str, db_path: str | None = None, secret: st
         conn.execute("DELETE FROM suppliers WHERE user_id = ?", (user_id,))
 
 
-def delete_user_account(token: str, db_path: str | None = None, secret: str | None = None) -> None:
+def delete_user_account(token: str, db_path: str = DB_PATH, secret: str | None = None) -> None:
     claims = require_authenticated_user(token, secret=secret)
     user_id = int(claims["user_id"])
     with transaction(db_path) as conn:
