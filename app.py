@@ -9,7 +9,7 @@ from security.auth_security import AuthError
 from services import analytics_service, auth_service, catalog_service, inventory_service
 
 st.set_page_config(
-    page_title="StockPulse — Smart Inventory & Replenishment",
+    page_title="MakStock — Smart Inventory & Replenishment",
     page_icon="📦",
     layout="wide",
 )
@@ -26,7 +26,7 @@ def _logout() -> None:
 
 
 def render_auth_screen() -> None:
-    st.title("📦 StockPulse — Smart Inventory & Replenishment System")
+    st.title("📦 MakStock — Smart Inventory & Replenishment System")
     st.caption("Multi-User Inventory Management, Atomic Stock Ledger & Predictive Reorder-Point Engine")
 
     with st.expander("🔑 Pre-Seeded Demo Accounts (Click to view credentials)", expanded=True):
@@ -66,7 +66,7 @@ def render_auth_screen() -> None:
 
 def render_dashboard(token: str, user: dict) -> None:
     # Sidebar Navigation & Controls
-    st.sidebar.title("📦 StockPulse")
+    st.sidebar.title("📦 MakStock")
     st.sidebar.success(f"Logged in as **{user['username']}**")
     window_days = st.sidebar.selectbox(
         "Demand Forecasting Window (Days)",
@@ -77,7 +77,21 @@ def render_dashboard(token: str, user: dict) -> None:
         _logout()
 
     st.sidebar.divider()
-    with st.sidebar.expander("⚠️ Danger Zone"):
+    with st.sidebar.expander("⚠️ Danger Zone (Delete Data)"):
+        confirm_reset = st.checkbox("Confirm clearing all my inventory data", key="confirm_reset_data")
+        if st.button(
+            "🧹 Clear My Inventory Data",
+            disabled=not confirm_reset,
+            use_container_width=True,
+        ):
+            try:
+                auth_service.reset_user_inventory_data(token)
+                st.success("All your inventory data has been deleted.")
+                st.rerun()
+            except (AuthError, ValueError) as exc:
+                st.error(str(exc))
+
+        st.divider()
         confirm_del = st.checkbox("Confirm permanent account deletion", key="confirm_del_acct")
         if st.button(
             "🗑️ Delete My Account & Data",
@@ -99,12 +113,12 @@ def render_dashboard(token: str, user: dict) -> None:
 
     # Top KPI Metrics
     total_skus = len(products)
-    total_units = sum(int(p["current_stock"]) for p in products)
-    inventory_value = sum(int(p["current_stock"]) * float(p["unit_price"]) for p in products)
-    low_stock_items = [r for r in replenishment if r["is_low_stock"]]
-    reorder_items = [r for r in replenishment if r["needs_reorder"]]
+    total_units = sum(int(p.get("current_stock", 0)) for p in products)
+    inventory_value = sum(int(p.get("current_stock", 0)) * float(p.get("unit_price", 0.0)) for p in products)
+    low_stock_items = [r for r in replenishment if r.get("is_low_stock")]
+    reorder_items = [r for r in replenishment if r.get("needs_reorder")]
 
-    st.title(f"Dashboard — {user['username']}")
+    st.title(f"MakStock Dashboard — {user['username']}")
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Total Products (SKUs)", total_skus)
     k2.metric("Total Stock Units", total_units)
@@ -133,22 +147,26 @@ def render_dashboard(token: str, user: dict) -> None:
         )
         if replenishment:
             df_rep = pd.DataFrame(replenishment)
-            display_cols = [
+            preferred_cols = [
                 "sku", "name", "category_name", "supplier_name", "current_stock",
                 "min_stock_threshold", "avg_daily_demand", "reorder_point",
                 "runway_days", "recommended_order_qty", "estimated_reorder_cost", "needs_reorder",
             ]
+            display_cols = [c for c in preferred_cols if c in df_rep.columns]
+            if not display_cols:
+                display_cols = list(df_rep.columns)
             st.dataframe(df_rep[display_cols], use_container_width=True, hide_index=True)
 
-            to_order = df_rep[df_rep["recommended_order_qty"] > 0]
-            if not to_order.empty:
-                csv_bytes = to_order[display_cols].to_csv(index=False).encode("utf-8")
-                st.download_button(
-                    "⬇️ Export Recommended Purchase Order (CSV)",
-                    data=csv_bytes,
-                    file_name=f"stockpulse_reorder_{user['username']}.csv",
-                    mime="text/csv",
-                )
+            if "recommended_order_qty" in df_rep.columns:
+                to_order = df_rep[df_rep["recommended_order_qty"] > 0]
+                if not to_order.empty:
+                    csv_bytes = to_order[display_cols].to_csv(index=False).encode("utf-8")
+                    st.download_button(
+                        "⬇️ Export Recommended Purchase Order (CSV)",
+                        data=csv_bytes,
+                        file_name=f"makstock_reorder_{user['username']}.csv",
+                        mime="text/csv",
+                    )
         else:
             st.info("No products found. Add categories, suppliers, and products to generate replenishment insights.")
 
@@ -156,13 +174,15 @@ def render_dashboard(token: str, user: dict) -> None:
     with tabs[1]:
         st.subheader("Product Catalog")
         if products:
-            st.dataframe(
-                pd.DataFrame(products)[
-                    ["id", "sku", "name", "category_name", "supplier_name", "unit_price", "current_stock", "min_stock_threshold", "lead_time_days"]
-                ],
-                use_container_width=True,
-                hide_index=True,
-            )
+            df_prod = pd.DataFrame(products)
+            prod_cols = [
+                c for c in [
+                    "id", "sku", "name", "category_name", "supplier_name",
+                    "unit_price", "current_stock", "min_stock_threshold", "lead_time_days",
+                ]
+                if c in df_prod.columns
+            ]
+            st.dataframe(df_prod[prod_cols or list(df_prod.columns)], use_container_width=True, hide_index=True)
 
         col_add, col_edit = st.columns(2)
         with col_add:
@@ -202,7 +222,7 @@ def render_dashboard(token: str, user: dict) -> None:
                     u_name = st.text_input("Name", value=chosen["name"])
                     u_price = st.number_input("Unit Price ($)", min_value=0.01, value=float(chosen["unit_price"]))
                     u_thresh = st.number_input("Min Stock Threshold", min_value=0, value=int(chosen["min_stock_threshold"]))
-                    u_lead = st.number_input("Lead Time (Days)", min_value=1, value=int(chosen["lead_time_days"]))
+                    u_lead = st.number_input("Lead Time (Days)", min_value=1, value=int(chosen.get("lead_time_days", 3)))
                     b1, b2 = st.columns(2)
                     if b1.form_submit_button("Save Changes", use_container_width=True):
                         try:
@@ -286,7 +306,9 @@ def render_dashboard(token: str, user: dict) -> None:
                     except ValueError as exc:
                         st.error(str(exc))
             if categories:
-                st.dataframe(pd.DataFrame(categories)[["id", "name", "description"]], use_container_width=True, hide_index=True)
+                df_cat_list = pd.DataFrame(categories)
+                cat_cols = [c for c in ["id", "name", "description"] if c in df_cat_list.columns]
+                st.dataframe(df_cat_list[cat_cols or list(df_cat_list.columns)], use_container_width=True, hide_index=True)
 
         with c_right:
             st.subheader("Suppliers")
@@ -302,7 +324,9 @@ def render_dashboard(token: str, user: dict) -> None:
                     except ValueError as exc:
                         st.error(str(exc))
             if suppliers:
-                st.dataframe(pd.DataFrame(suppliers)[["id", "name", "contact_email", "phone"]], use_container_width=True, hide_index=True)
+                df_sup_list = pd.DataFrame(suppliers)
+                sup_cols = [c for c in ["id", "name", "contact_email", "phone"] if c in df_sup_list.columns]
+                st.dataframe(df_sup_list[sup_cols or list(df_sup_list.columns)], use_container_width=True, hide_index=True)
 
     # TAB 6: Analytics & Audit Ledger
     with tabs[5]:
@@ -311,7 +335,10 @@ def render_dashboard(token: str, user: dict) -> None:
         if cat_summary:
             st.markdown("#### Stock Value by Category")
             df_cat = pd.DataFrame(cat_summary)
-            st.bar_chart(df_cat.set_index("category")["retail_value"])
+            if "category" in df_cat.columns and "retail_value" in df_cat.columns:
+                st.bar_chart(df_cat.set_index("category")["retail_value"])
+            else:
+                st.dataframe(df_cat, use_container_width=True, hide_index=True)
 
         st.markdown("#### Database Ledger Reconciliation Check")
         st.caption("Verifies that products.current_stock == SUM(stock_movements.quantity_change) for every SKU.")
